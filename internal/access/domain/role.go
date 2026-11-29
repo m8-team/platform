@@ -129,6 +129,9 @@ func (b RoleBinding) Validate() error {
 	if err := b.subject.Validate(); err != nil {
 		return err
 	}
+	if b.scope.Type() == "tenant" && b.scope.ID() != string(b.tenantID) {
+		return ErrRoleTenantMismatch
+	}
 	return b.scope.Validate()
 }
 

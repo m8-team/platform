@@ -22,6 +22,11 @@ definition access_grant {
 
 // No implicit parent inheritance: hierarchy is exclusively owned by
 // Resource Manager and must be explicitly projected in a future revision.
+definition tenant {
+  relation organization_creator: access_binding#holder
+  permission create_organization = organization_creator
+}
+
 definition organization {
   relation viewer: access_binding#holder | access_grant#holder
   relation editor: access_binding#holder | access_grant#holder

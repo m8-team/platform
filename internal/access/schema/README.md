@@ -612,3 +612,21 @@ marker
 separately
 from
 ZedTokens.
+
+## Tenant permission for Organization creation
+
+Apply the additive `tenant` definition before rolling out the matching
+projector. The permission `resourcemanager.organization.create` resolves
+to `tenant#create_organization` in the existing Access permission catalog.
+A RoleBinding must explicitly target the authenticated Tenant's own UUID.
+The projector writes `tenant#organization_creator@access_binding#holder`
+using the existing tenant-prefixed IDs. No relationships inherit through
+organization, workspace, environment or workload-service edges.
+Organization-scoped AccessGrant retains its existing contract.
+
+The `rm_projection` node for `tenant:<uuid>` is a revision marker. The
+policy barrier requires the certified Resource Manager watermark and
+converged Access policy head before evaluating the binding. Bootstrap and
+reconcile through the authoritative RM snapshot port. The local staging
+fixture uses the same schema, policy journal, graph fence and AuthZEN PDP
+with a disposable issuer and role snapshot source.
