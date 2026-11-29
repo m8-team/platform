@@ -54,7 +54,7 @@ func (a expiringPilotAuthorizer) AuthorizeOrganizationCreation(ctx context.Conte
 func TestIntegrationOrganizationNativeFaults(t *testing.T) {
 	for _, mode := range []string{"retry", "writer-init", "writer-send", "resource-insert", "ownership-retire", "expire-before-commit", "lost-commit-after-expiry", "expire-on-retry"} {
 		t.Run(mode, func(t *testing.T) {
-			var active, injected, retired, committed atomic.Bool
+			var active, injected, retired, committed, retryReached atomic.Bool
 			var mu sync.Mutex
 			var eventBytes [][]byte
 			var snapshots, ids []string
@@ -100,6 +100,7 @@ func TestIntegrationOrganizationNativeFaults(t *testing.T) {
 					case *Ydb_Query.ExecuteQueryRequest:
 						yql := m.GetQueryContent().GetText()
 						if mode == "expire-on-retry" && injected.Load() && strings.Contains(yql, "INSERT INTO") && strings.Contains(yql, "resource_records") {
+							retryReached.Store(true)
 							<-ctx.Done()
 							return ctx.Err()
 						}
@@ -196,6 +197,9 @@ func TestIntegrationOrganizationNativeFaults(t *testing.T) {
 				t.Log("forced SDK retry kept organization ID, snapshot ID, event ID and timestamp")
 			} else if err == nil {
 				t.Fatal("fault allowed creation")
+			}
+			if mode == "expire-on-retry" && !retryReached.Load() {
+				t.Fatal("command did not enter the retry attempt")
 			}
 			if expiryCase && !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("commit deadline did not surface: %v", err)

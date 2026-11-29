@@ -572,6 +572,11 @@ func verifyNetworkOrganization(t *testing.T, ctx context.Context, cfg Config, te
 		return client.CreateResource(c, req)
 	}
 	req := stagingCreate(tenant, "staging")
+	invalid := stagingCreate(tenant, "invalid")
+	invalid.GetResource().GetOrganization().GetMetadata().Name = strings.Repeat("x", 257)
+	if _, err := call(token, invalid); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("invalid command over gRPC: %v", err)
+	}
 	if _, err := call("", req); status.Code(err) != codes.Unauthenticated {
 		t.Fatalf("missing identity: %v", err)
 	}
@@ -635,8 +640,8 @@ func verifyNetworkOrganization(t *testing.T, ctx context.Context, cfg Config, te
 	}
 	httpClient := &http.Client{Transport: &http.Transport{TLSClientConfig: tlsConfig.Clone()}, Timeout: 8 * time.Second}
 	defer httpClient.CloseIdleConnections()
-	httpCall := func(header string) (*http.Response, error) {
-		body, err := protojson.Marshal(req)
+	httpCall := func(header string, command *pb.CreateResourceRequest) (*http.Response, error) {
+		body, err := protojson.Marshal(command)
 		if err != nil {
 			return nil, err
 		}
@@ -649,7 +654,15 @@ func verifyNetworkOrganization(t *testing.T, ctx context.Context, cfg Config, te
 		request.Header.Set("X-Tenant-ID", other)
 		return httpClient.Do(request)
 	}
-	spoofed, err := httpCall("Grpc-Metadata-Authorization")
+	malformed, err := httpCall("Authorization", invalid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	malformed.Body.Close()
+	if malformed.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid command over HTTPS: HTTP %d", malformed.StatusCode)
+	}
+	spoofed, err := httpCall("Grpc-Metadata-Authorization", req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -657,7 +670,7 @@ func verifyNetworkOrganization(t *testing.T, ctx context.Context, cfg Config, te
 	if spoofed.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("gateway metadata spoof: HTTP %d", spoofed.StatusCode)
 	}
-	replay, err := httpCall("Authorization")
+	replay, err := httpCall("Authorization", req)
 	if err != nil {
 		t.Fatal(err)
 	}

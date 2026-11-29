@@ -201,6 +201,11 @@ func (c *Catalog) createOrganization(ctx context.Context, input v1engine.Record,
 			}
 		}
 	}
+	// An SDK attempt can report its child stream as canceled even when the
+	// logical command deadline expired. Preserve the caller-visible outcome.
+	if ctx.Err() != nil {
+		return zero, ctx.Err()
+	}
 	return zero, err
 }
 
