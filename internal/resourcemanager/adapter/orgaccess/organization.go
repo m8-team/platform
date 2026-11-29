@@ -27,13 +27,12 @@ const organizationDecisionLifetime = 3 * time.Second
 
 var (
 	errOrganizationAuthorizationConfig = errors.New("organization identity and Access configuration is invalid")
-	accessAction                       = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,127}$`)
 	bearerToken                        = regexp.MustCompile(`^[a-zA-Z0-9._~+/-]+=*$`)
 )
 
 type OrganizationAuthorizationConfig struct {
-	IntrospectionURL, Issuer, Audience, ClientID string
-	AccessURL, Action, CAFile                    string
+	IntrospectionURL, Issuer, Audience, AccessAudience, ClientID string
+	AccessURL, Action, CAFile                                    string
 }
 
 type OrganizationAuthorizer struct {
@@ -50,7 +49,7 @@ func NewOrganizationAuthorizer(cfg OrganizationAuthorizationConfig, secret strin
 			return nil, errOrganizationAuthorizationConfig
 		}
 	}
-	if cfg.ClientID == "" || secret == "" || cfg.Audience == "" || !accessAction.MatchString(cfg.Action) {
+	if cfg.ClientID == "" || secret == "" || cfg.Audience == "" || cfg.AccessAudience == "" || cfg.AccessAudience == cfg.Audience || cfg.Action != ports.OrganizationCreateAction {
 		return nil, errOrganizationAuthorizationConfig
 	}
 	var transport http.RoundTripper
@@ -143,12 +142,11 @@ func hasAudience(raw json.RawMessage, expected string) bool {
 	return false
 }
 
-func (a *OrganizationAuthorizer) AuthorizeOrganizationCreation(ctx context.Context, tenant string, revision int64) (ports.OrganizationCreationDecision, error) {
-	var deny ports.OrganizationCreationDecision
+func (a *OrganizationAuthorizer) AuthenticateOrganizationCaller(ctx context.Context) (ports.OrganizationPrincipal, error) {
+	var deny ports.OrganizationPrincipal
 	token, ok := incomingBearer(ctx)
-	parsed, err := uuid.Parse(tenant)
-	if !ok || revision < 1 || err != nil || parsed == uuid.Nil || parsed.String() != tenant {
-		return deny, ports.ErrOrganizationCreateDenied
+	if !ok {
+		return deny, ports.ErrOrganizationUnauthenticated
 	}
 	form := url.Values{"token": {token}, "token_type_hint": {"access_token"}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.config.IntrospectionURL, strings.NewReader(form.Encode()))
@@ -159,24 +157,36 @@ func (a *OrganizationAuthorizer) AuthorizeOrganizationCreation(ctx context.Conte
 	req.SetBasicAuth(a.config.ClientID, a.clientSecret)
 	var claims introspectionClaims
 	if err := a.readJSON(req, &claims); err != nil {
-		return deny, ports.ErrOrganizationCreateDenied
+		if ctx.Err() != nil {
+			return deny, ctx.Err()
+		}
+		return deny, ports.ErrOrganizationAuthorizationUnavailable
+	}
+	tenant, err := uuid.Parse(claims.Tenant)
+	if err != nil || tenant == uuid.Nil || tenant.String() != claims.Tenant {
+		return deny, ports.ErrOrganizationUnauthenticated
 	}
 	now := time.Now()
 	expires := time.Unix(claims.Expires, 0)
 	if !claims.Active || !strings.EqualFold(claims.TokenType, "Bearer") || claims.Issuer != a.config.Issuer ||
-		!hasAudience(claims.Audience, a.config.Audience) || claims.Tenant != tenant ||
+		!hasAudience(claims.Audience, a.config.Audience) || !hasAudience(claims.Audience, a.config.AccessAudience) ||
 		claims.SubjectType != "user" || claims.Subject == "" || len(claims.Subject) > 128 || claims.Subject != strings.TrimSpace(claims.Subject) ||
 		!now.Before(expires) || now.Before(time.Unix(claims.NotBefore, 0)) {
+		return deny, ports.ErrOrganizationUnauthenticated
+	}
+	return ports.OrganizationPrincipal{TenantID: claims.Tenant, PrincipalID: claims.Subject, ExpiresAt: expires}, nil
+}
+
+func (a *OrganizationAuthorizer) AuthorizeOrganizationCreation(ctx context.Context, principal ports.OrganizationPrincipal, tenant string, revision int64) (ports.OrganizationCreationDecision, error) {
+	var deny ports.OrganizationCreationDecision
+	token, ok := incomingBearer(ctx)
+	if !ok || principal.TenantID != tenant || principal.PrincipalID == "" || revision < 1 {
 		return deny, ports.ErrOrganizationCreateDenied
 	}
-
-	payload, err := json.Marshal(&pb.EvaluateAccessRequest{
-		Subject:  &pb.Subject{Type: "user", Id: claims.Subject},
-		Action:   &pb.Action{Name: a.config.Action},
-		Resource: &pb.Resource{Type: "tenant", Id: tenant},
-	})
-	if err != nil {
-		return deny, ports.ErrOrganizationCreateDenied
+	expires := principal.ExpiresAt
+	now := time.Now()
+	if !now.Before(expires) {
+		return deny, ports.ErrOrganizationUnauthenticated
 	}
 	deadline := now.Add(organizationDecisionLifetime)
 	if expires.Before(deadline) {
@@ -184,18 +194,53 @@ func (a *OrganizationAuthorizer) AuthorizeOrganizationCreation(ctx context.Conte
 	}
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	req, err = http.NewRequestWithContext(ctx, http.MethodPost, a.config.AccessURL, bytes.NewReader(payload))
+	decision := ports.OrganizationCreationDecision{TenantID: tenant, PrincipalID: principal.PrincipalID, ExpiresAt: deadline}
+	if err := a.evaluate(ctx, token, decision.PrincipalID, a.config.Action, "tenant", tenant); err != nil {
+		return deny, err
+	}
+	return decision, nil
+}
+
+func (a *OrganizationAuthorizer) AuthorizeOrganizationReplay(ctx context.Context, decision ports.OrganizationCreationDecision, organizationID string) error {
+	token, ok := incomingBearer(ctx)
+	if !ok || !time.Now().Before(decision.ExpiresAt) {
+		return ports.ErrOrganizationCreateDenied
+	}
+	return a.evaluate(ctx, token, decision.PrincipalID, ports.OrganizationReadAction, "organization", organizationID)
+}
+
+func (a *OrganizationAuthorizer) evaluate(ctx context.Context, token, principal, action, kind, id string) error {
+	payload, err := json.Marshal(&pb.EvaluateAccessRequest{
+		Subject:  &pb.Subject{Type: "user", Id: principal},
+		Action:   &pb.Action{Name: action},
+		Resource: &pb.Resource{Type: kind, Id: id},
+	})
 	if err != nil {
-		return deny, ports.ErrOrganizationCreateDenied
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.config.AccessURL, bytes.NewReader(payload))
+	if err != nil {
+		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
 	var result pb.EvaluateAccessResponse
-	if err := a.readJSON(req, &result); err != nil || !result.Decision || ctx.Err() != nil {
-		return deny, ports.ErrOrganizationCreateDenied
+	if err := a.readJSON(req, &result); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if errors.Is(err, errDependencyDenied) {
+			return ports.ErrOrganizationCreateDenied
+		}
+		return ports.ErrOrganizationAuthorizationUnavailable
 	}
-	return ports.OrganizationCreationDecision{TenantID: tenant, PrincipalID: claims.Subject, ExpiresAt: deadline}, nil
+	if !result.Decision {
+		return ports.ErrOrganizationCreateDenied
+	}
+	return ctx.Err()
 }
+
+var errDependencyDenied = errors.New("authorization dependency denied the request")
 
 func (a *OrganizationAuthorizer) readJSON(req *http.Request, result any) error {
 	req.Header.Set("Accept", "application/json")
@@ -204,6 +249,9 @@ func (a *OrganizationAuthorizer) readJSON(req *http.Request, result any) error {
 		return err
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
+		return errDependencyDenied
+	}
 	if res.StatusCode != http.StatusOK {
 		return errors.New("authorization dependency returned an unsuccessful status")
 	}

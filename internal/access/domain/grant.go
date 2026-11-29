@@ -56,6 +56,9 @@ type GrantTarget struct {
 }
 
 func (t GrantTarget) Validate() error {
+	if t.Resource.Type() == "tenant" {
+		return ErrInvalidGrant
+	}
 	if !canonicalUUIDPattern.MatchString(t.OrganizationID) {
 		return ErrInvalidGrant
 	}

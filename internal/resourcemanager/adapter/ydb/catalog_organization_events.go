@@ -45,6 +45,13 @@ func (c *Catalog) createOrganization(ctx context.Context, input v1engine.Record,
 	var zero v1engine.Record
 	ctx, cancelCommand := context.WithTimeout(ctx, 12*time.Second)
 	defer cancelCommand()
+	principal, err := c.organizationPilot.authorize.AuthenticateOrganizationCaller(ctx)
+	if err != nil {
+		return zero, err
+	}
+	if principal.TenantID != input.Owner.ID {
+		return zero, ports.ErrOrganizationCreateDenied
+	}
 	parent, err := c.Get(ctx, v1engine.Tenant, input.Owner.ID)
 	if errors.Is(err, v1engine.ErrNotFound) {
 		return zero, ports.ErrOrganizationCreateDenied
@@ -52,11 +59,14 @@ func (c *Catalog) createOrganization(ctx context.Context, input v1engine.Record,
 	if err != nil {
 		return zero, err
 	}
-	decision, err := c.organizationPilot.authorize.AuthorizeOrganizationCreation(ctx, parent.ID, parent.Revision)
+	decision, err := c.organizationPilot.authorize.AuthorizeOrganizationCreation(ctx, principal, parent.ID, parent.Revision)
 	if ctx.Err() != nil {
 		return zero, ctx.Err()
 	}
-	if err != nil || decision.TenantID != parent.ID || decision.PrincipalID == "" || !time.Now().Before(decision.ExpiresAt) {
+	if err != nil {
+		return zero, err
+	}
+	if decision.TenantID != parent.ID || decision.PrincipalID == "" || decision.PrincipalID != principal.PrincipalID || !time.Now().Before(decision.ExpiresAt) {
 		return zero, ports.ErrOrganizationCreateDenied
 	}
 
@@ -78,10 +88,13 @@ func (c *Catalog) createOrganization(ctx context.Context, input v1engine.Record,
 	ctx, cancel := context.WithDeadline(ctx, decision.ExpiresAt)
 	defer cancel()
 
+	createdRecord := v1engine.Record{Kind: v1engine.Organization, ID: id, TenantID: parent.ID, Owner: input.Owner,
+		Name: input.Name, Description: input.Description, Labels: input.Labels,
+		State: "ACTIVE", Revision: 1, CreatedAt: now, UpdatedAt: now}
 	var result v1engine.Record
-	var staged bool
+	var staged, replay, conflict bool
 	err = c.organizationPilot.publisher.WithinTransaction(ctx, func(ctx context.Context, tx *event.Transaction) error {
-		result = zero
+		result, replay, conflict = zero, false, false
 		current, err := c.nativeResource(ctx, tx, v1engine.Tenant, parent.ID)
 		if err != nil {
 			return err
@@ -89,8 +102,11 @@ func (c *Catalog) createOrganization(ctx context.Context, input v1engine.Record,
 		if current.TenantID != decision.TenantID || current.Owner != parent.Owner {
 			return ports.ErrOrganizationCreateDenied
 		}
-		if current.State != "ACTIVE" || current.Revision != parent.Revision {
+		if current.Revision != parent.Revision {
 			return v1engine.ErrConflict
+		}
+		if current.State != "ACTIVE" {
+			return v1engine.ErrInactive
 		}
 		row, err := tx.QueryRow(ctx, c.stmt(fmt.Sprintf(selectCreateRequest, createTable())),
 			sdk.ParamsBuilder().Param("$scope").Text(current.ID).Param("$key").Text(key).Build())
@@ -101,11 +117,16 @@ func (c *Catalog) createOrganization(ctx context.Context, input v1engine.Record,
 			if err := row.Scan(&previousHash, &previousKind, &previousID); err != nil {
 				return err
 			}
-			if string(previousHash) != hash || previousKind != string(v1engine.Organization) {
-				return v1engine.ErrConflict
+			if previousKind != string(v1engine.Organization) {
+				return ports.ErrOrganizationCreateDenied
 			}
+			if previousID == id && string(previousHash) == hash {
+				result = createdRecord
+				return nil
+			}
+			replay, conflict = true, string(previousHash) != hash
 			result, err = c.nativeResource(ctx, tx, v1engine.Organization, previousID)
-			if err == nil && (result.TenantID != current.ID || result.Owner != input.Owner) {
+			if errors.Is(err, v1engine.ErrNotFound) || (err == nil && (result.TenantID != current.ID || result.Owner != input.Owner)) {
 				return ports.ErrOrganizationCreateDenied
 			}
 			return err
@@ -113,9 +134,7 @@ func (c *Catalog) createOrganization(ctx context.Context, input v1engine.Record,
 			return err
 		}
 
-		record := v1engine.Record{Kind: v1engine.Organization, ID: id, TenantID: current.ID, Owner: input.Owner,
-			Name: input.Name, Description: input.Description, Labels: input.Labels,
-			State: "ACTIVE", Revision: 1, CreatedAt: now, UpdatedAt: now}
+		record := createdRecord
 		if err := tx.Exec(ctx, c.stmt(fmt.Sprintf(insertResource, resourceTable())),
 			sdk.ParamsBuilder().Param("$kind").Text(string(record.Kind)).Param("$id").Text(id).
 				Param("$tenant").Text(record.TenantID).Param("$ownerKind").Text(string(record.Owner.Kind)).
@@ -148,6 +167,17 @@ func (c *Catalog) createOrganization(ctx context.Context, input v1engine.Record,
 		return nil
 	})
 	if err == nil {
+		if replay {
+			if err := c.organizationPilot.authorize.AuthorizeOrganizationReplay(ctx, decision, result.ID); err != nil {
+				return zero, err
+			}
+			if err := c.confirmOrganizationReplay(ctx, parent, result); err != nil {
+				return zero, err
+			}
+			if conflict {
+				return zero, v1engine.ErrConflict
+			}
+		}
 		return result, nil
 	}
 	// Only reconcile a possibly committed attempt. Verify the receipt belongs
@@ -165,13 +195,52 @@ func (c *Catalog) createOrganization(ctx context.Context, input v1engine.Record,
 				if lookupErr == nil && storedHash == hash && storedKind == string(v1engine.Organization) && storedID == id {
 					record, lookupErr := c.get(recovery, tx, v1engine.Organization, id)
 					if lookupErr == nil && record.TenantID == current.ID && record.Owner == input.Owner && recovery.Err() == nil {
-						return record, nil
+						return createdRecord, nil
 					}
 				}
 			}
 		}
 	}
+	// An SDK attempt can report its child stream as canceled even when the
+	// logical command deadline expired. Preserve the caller-visible outcome.
+	if ctx.Err() != nil {
+		return zero, ctx.Err()
+	}
 	return zero, err
+}
+
+// Re-read the parent and Organization together after the external check.
+// Authorization may have been based on a newer resource than the reply snapshot.
+func (c *Catalog) confirmOrganizationReplay(ctx context.Context, parent, reply v1engine.Record) error {
+	tx, err := c.store.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	current, err := c.get(ctx, tx, v1engine.Tenant, parent.ID)
+	if errors.Is(err, v1engine.ErrNotFound) {
+		return ports.ErrOrganizationCreateDenied
+	}
+	if err != nil {
+		return err
+	}
+	if current.State != "ACTIVE" || current.TenantID != parent.ID || current.Owner != parent.Owner {
+		return ports.ErrOrganizationCreateDenied
+	}
+	latest, err := c.get(ctx, tx, v1engine.Organization, reply.ID)
+	if errors.Is(err, v1engine.ErrNotFound) {
+		return ports.ErrOrganizationCreateDenied
+	}
+	if err != nil {
+		return err
+	}
+	if latest.TenantID != reply.TenantID || latest.Owner != reply.Owner || latest.State != "ACTIVE" {
+		return ports.ErrOrganizationCreateDenied
+	}
+	if current.Revision != parent.Revision || latest.Revision != reply.Revision {
+		return v1engine.ErrConflict
+	}
+	return ctx.Err()
 }
 
 func (c *Catalog) nativeResource(ctx context.Context, tx *event.Transaction, kind v1engine.Kind, id string) (v1engine.Record, error) {

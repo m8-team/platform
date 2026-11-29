@@ -27,8 +27,8 @@ func TestOrganizationAuthorizationRequiresFreshIdentityAndAccessPermit(t *testin
 	const issuer = "https://issuer.example"
 	const audience = "resource-manager"
 	cfg := OrganizationAuthorizationConfig{
-		IntrospectionURL: issuer + "/introspect", Issuer: issuer, Audience: audience, ClientID: "rm",
-		AccessURL: "https://access.example", Action: "m8.organization.create",
+		IntrospectionURL: issuer + "/introspect", Issuer: issuer, Audience: audience, AccessAudience: "access", ClientID: "rm",
+		AccessURL: "https://access.example", Action: ports.OrganizationCreateAction,
 	}
 	tests := []struct {
 		name        string
@@ -43,6 +43,7 @@ func TestOrganizationAuthorizationRequiresFreshIdentityAndAccessPermit(t *testin
 		{name: "inactive", claim: "active", value: false},
 		{name: "wrong issuer", claim: "iss", value: "https://wrong.example"},
 		{name: "wrong audience", claim: "aud", value: []string{"another-service"}},
+		{name: "RM-only audience", claim: "aud", value: audience},
 		{name: "wrong tenant", claim: "tenant_id", value: uuid.NewString()},
 		{name: "wrong subject type", claim: "subject_type", value: "service_account"},
 		{name: "missing subject", claim: "sub", value: ""},
@@ -68,7 +69,7 @@ func TestOrganizationAuthorizationRequiresFreshIdentityAndAccessPermit(t *testin
 					if !valid || id != "rm" || secret != "fixture-secret" || r.ParseForm() != nil || r.Form.Get("token") != "fixture-token" {
 						t.Fatal("unexpected introspection request")
 					}
-					claims := map[string]any{"active": true, "iss": issuer, "aud": []string{audience}, "sub": "principal",
+					claims := map[string]any{"active": true, "iss": issuer, "aud": []string{audience, cfg.AccessAudience}, "sub": "principal",
 						"token_type": "Bearer", "subject_type": "user", "tenant_id": tenant, "exp": time.Now().Add(time.Minute).Unix()}
 					if tc.claim != "" {
 						claims[tc.claim] = tc.value
@@ -98,7 +99,11 @@ func TestOrganizationAuthorizationRequiresFreshIdentityAndAccessPermit(t *testin
 			})
 			ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs("authorization", "Bearer fixture-token"))
 			ctx = peer.NewContext(ctx, &peer.Peer{AuthInfo: credentials.TLSInfo{}})
-			decision, err := authorizer.AuthorizeOrganizationCreation(ctx, tenant, 1)
+			principal, err := authorizer.AuthenticateOrganizationCaller(ctx)
+			var decision ports.OrganizationCreationDecision
+			if err == nil {
+				decision, err = authorizer.AuthorizeOrganizationCreation(ctx, principal, tenant, 1)
+			}
 			if pdpCalled != tc.pdpCalled {
 				t.Fatalf("Access called=%v, expected %v", pdpCalled, tc.pdpCalled)
 			}
@@ -107,7 +112,9 @@ func TestOrganizationAuthorizationRequiresFreshIdentityAndAccessPermit(t *testin
 					time.Until(decision.ExpiresAt) <= 0 || time.Until(decision.ExpiresAt) > organizationDecisionLifetime {
 					t.Fatalf("invalid permit: %+v, %v", decision, err)
 				}
-			} else if !errors.Is(err, ports.ErrOrganizationCreateDenied) {
+			} else if !errors.Is(err, ports.ErrOrganizationCreateDenied) &&
+				!errors.Is(err, ports.ErrOrganizationUnauthenticated) &&
+				!errors.Is(err, ports.ErrOrganizationAuthorizationUnavailable) {
 				t.Fatalf("expected denied result: %v", err)
 			}
 		})

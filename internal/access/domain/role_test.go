@@ -72,3 +72,21 @@ func TestRoleBindingExplicitTenantAndScope(t *testing.T) {
 		t.Fatalf("scope cannot be omitted: %v", err)
 	}
 }
+
+func TestTenantRoleBindingRequiresExactTenantScope(t *testing.T) {
+	own, err := NewResource("tenant", testTenantID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := RoleBindingInput{ID: testBindingID, TenantID: TenantID(testTenantID), RoleID: testRoleID, Subject: domainSubject(t), Scope: own, Revision: 1}
+	if _, err := NewRoleBinding(input); err != nil {
+		t.Fatalf("explicit Tenant binding denied: %v", err)
+	}
+	input.Scope, err = NewResource("tenant", testOtherTenantID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewRoleBinding(input); !errors.Is(err, ErrRoleTenantMismatch) {
+		t.Fatalf("foreign Tenant binding: %v", err)
+	}
+}

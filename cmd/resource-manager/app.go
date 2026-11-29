@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"net"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/m8-team/platform/internal/platform/health"
 	grpcserver "github.com/m8-team/platform/internal/platform/server/grpc"
@@ -38,8 +40,15 @@ func appOptions(cfg Config) []fx.Option {
 		if err != nil {
 			return []fx.Option{fx.Error(errors.New("organization event pilot TLS key pair is unavailable"))}
 		}
+		now := time.Now()
+		if cert.Leaf == nil || now.Before(cert.Leaf.NotBefore) || !now.Before(cert.Leaf.NotAfter) {
+			return []fx.Option{fx.Error(errors.New("organization event pilot TLS certificate is outside its validity period"))}
+		}
+		pilotOptions = append(pilotOptions, fx.Invoke(func(registry health.Registry) error {
+			return registerPilotCertificateCheck(registry, cert.Leaf.NotAfter)
+		}))
 		tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}
-		grpcOptions = append(grpcOptions, grpc.Creds(credentials.NewTLS(tlsConfig.Clone())))
+		grpcOptions = append(grpcOptions, grpc.Creds(credentials.NewTLS(tlsConfig.Clone())), grpc.WaitForHandlers(true))
 		cfg.HTTP.tls = tlsConfig
 		secret, err := os.ReadFile(cfg.IdentityClientSecretFile)
 		if err != nil {
@@ -71,11 +80,26 @@ func appOptions(cfg Config) []fx.Option {
 	}
 
 	options = append(options, pilotOptions...)
+	if cfg.OrganizationEvents.Topic != "" {
+		options = append(options, fx.StopTimeout(25*time.Second), fx.Invoke(grpcadapter.RegisterOrganizationPilotAdmission))
+	}
 	if !cfg.Debug {
 		options = append([]fx.Option{fx.NopLogger}, options...)
 	}
 
 	return options
+}
+
+func registerPilotCertificateCheck(registry health.Registry, expires time.Time) error {
+	return registry.Register(health.Config{
+		Spec: health.Spec{Name: "organization-pilot-tls-certificate", Kinds: []health.Kind{health.KindReadiness}},
+		Check: func(context.Context) health.Result {
+			if !time.Now().Before(expires) {
+				return health.Result{Status: health.StatusUnhealthy, Message: "Organization pilot TLS certificate expired"}
+			}
+			return health.Result{Status: health.StatusHealthy, Message: "Certificate expires at " + expires.UTC().Format(time.RFC3339)}
+		},
+	})
 }
 
 func loopbackOnly(address string) bool {

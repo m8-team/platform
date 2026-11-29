@@ -19,7 +19,6 @@ import (
 	grpcadapter "github.com/m8-team/platform/internal/resourcemanager/adapter/grpc"
 	"github.com/m8-team/platform/internal/resourcemanager/adapter/orgaccess"
 	"go.uber.org/fx"
-	"google.golang.org/protobuf/encoding/protojson"
 )
 
 type HealthHTTPConfig struct {
@@ -72,12 +71,8 @@ func newResourceManagerHTTPHandler(
 
 	gateway := runtime.NewServeMux(
 		runtime.WithMarshalerOption(runtime.MIMEWildcard, &runtime.JSONPb{
-			MarshalOptions: protojson.MarshalOptions{
-				UseProtoNames: false,
-			},
-			UnmarshalOptions: protojson.UnmarshalOptions{
-				DiscardUnknown: false,
-			},
+			UseProtoNames:  false,
+			DiscardUnknown: false,
 		}),
 	)
 	if err := resourcemanagerpb.RegisterResourceManagerServiceHandlerServer(
@@ -119,7 +114,14 @@ func newResourceManagerHTTPHandler(
 	}
 
 	if cfg.OrganizationEvents.Topic != "" {
-		return resourceManagerHTTPHandler{Handler: orgaccess.CaptureHTTPAuthorization(gateway)}, nil
+		const maxCreateBody = 2 << 20
+		bounded := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && r.URL.Path == "/resource-manager/v1/resources" {
+				r.Body = http.MaxBytesReader(w, r.Body, maxCreateBody)
+			}
+			gateway.ServeHTTP(w, r)
+		})
+		return resourceManagerHTTPHandler{Handler: orgaccess.CaptureHTTPAuthorization(bounded)}, nil
 	}
 	return resourceManagerHTTPHandler{Handler: gateway}, nil
 }
@@ -168,9 +170,10 @@ func registerHTTPServer(lifecycle fx.Lifecycle, name, address string, handler ht
 	}
 
 	server := &http.Server{
-		Addr:      address,
-		Handler:   handler,
-		TLSConfig: tlsConfig,
+		Addr:              address,
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		TLSConfig:         tlsConfig,
 	}
 
 	lifecycle.Append(fx.Hook{
@@ -192,7 +195,7 @@ func registerHTTPServer(lifecycle fx.Lifecycle, name, address string, handler ht
 		},
 		OnStop: func(ctx context.Context) error {
 			if err := server.Shutdown(ctx); err != nil {
-				return fmt.Errorf("shutdown %s: %w", name, err)
+				return fmt.Errorf("shutdown %s: %w", name, errors.Join(err, server.Close()))
 			}
 
 			return nil

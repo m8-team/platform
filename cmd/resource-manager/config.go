@@ -11,6 +11,7 @@ import (
 	grpcserver "github.com/m8-team/platform/internal/platform/server/grpc"
 	"github.com/m8-team/platform/internal/resourcemanager"
 	"github.com/m8-team/platform/internal/resourcemanager/adapter/orgaccess"
+	"github.com/m8-team/platform/internal/resourcemanager/app/ports"
 )
 
 const (
@@ -108,7 +109,8 @@ func loadConfig(lookup func(string) (string, bool)) (Config, error) {
 			Audience:         stringEnv(lookup, "M8_RM_IDENTITY_AUDIENCE", ""),
 			ClientID:         stringEnv(lookup, "M8_RM_IDENTITY_CLIENT_ID", ""),
 			AccessURL:        stringEnv(lookup, "M8_RM_ACCESS_URL", ""),
-			Action:           stringEnv(lookup, "M8_RM_ORGANIZATION_CREATE_ACTION", ""),
+			Action:           stringEnv(lookup, "M8_RM_ORGANIZATION_CREATE_ACTION", ports.OrganizationCreateAction),
+			AccessAudience:   stringEnv(lookup, "M8_RM_ACCESS_AUDIENCE", ""),
 			CAFile:           stringEnv(lookup, "M8_RM_AUTH_CA_FILE", ""),
 		},
 		IdentityClientSecretFile: stringEnv(lookup, "M8_RM_IDENTITY_CLIENT_SECRET_FILE", ""),

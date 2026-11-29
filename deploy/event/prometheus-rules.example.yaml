@@ -3,6 +3,20 @@
 groups:
   - name: m8-event-ydb
     rules:
+      - alert: YDBProducerChurnBudgetMissing
+        expr: max by (job) (up{job="m8-ydb"} == 1) unless on (job) (m8_ydb_producer_creations_per_second_budget > 0)
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: YDB monitoring has no positive producer churn budget
+      - alert: YDBProducerCreationMetricMissing
+        expr: max by (job) (up{job="m8-ydb"} == 1) unless on (job) PQ_SourceIdCreated{job="m8-ydb",counters="tablets",type="PersQueue",category="app"}
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: YDB monitoring has no producer creation metric for this job
       - alert: YDBClusterProducerChurnAboveBudget
         expr: sum by (job) (rate(PQ_SourceIdCreated{job="m8-ydb",counters="tablets",type="PersQueue",category="app"}[15m])) > on (job) m8_ydb_producer_creations_per_second_budget
         for: 15m

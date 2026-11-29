@@ -11,6 +11,7 @@ var ErrInvalidSnapshot = errors.New("invalid authoritative resource snapshot")
 
 type Kind string
 
+const Tenant Kind = "tenant"
 const Organization Kind = "organization"
 const Workspace Kind = "workspace"
 const Environment Kind = "environment"
@@ -18,7 +19,7 @@ const WorkloadService Kind = "workload_service"
 
 func (k Kind) Valid() bool {
 	switch k {
-	case Organization, Workspace, Environment, WorkloadService:
+	case Tenant, Organization, Workspace, Environment, WorkloadService:
 		return true
 	default:
 		return false
@@ -61,6 +62,9 @@ type Snapshot struct {
 }
 
 func (s Snapshot) Validate() error {
+	if s.Kind == Tenant && (s.ID != s.TenantID || s.OwnerKind != "" || s.OwnerID != "" || s.OrganizationID != "") {
+		return ErrInvalidSnapshot
+	}
 	if !s.Kind.Valid() || strings.TrimSpace(s.ID) == "" ||
 		strings.TrimSpace(s.TenantID) == "" || !s.State.Valid() || s.Revision <= 0 ||
 		(strings.TrimSpace(s.OwnerKind) == "") != (strings.TrimSpace(s.OwnerID) == "") {

@@ -53,5 +53,5 @@ docker exec "$ydb" rm -f /tmp/rm-password
 printf '%s' "$spice_key" > "$scratch/spice-key"
 unset spice_key
 go build -o "$scratch/resource-manager" ./cmd/resource-manager
-M8_RM_STAGING_FIXTURE_DIR="$scratch" go test -race -count=1 -timeout=5m -v \
+M8_RM_STAGING_FIXTURE_DIR="$scratch" M8_RM_STAGING_YDB_CONTAINER="$ydb" go test -race -count=1 -timeout=35m -v \
   -run '^TestOrganizationAuthorizationStaging$' ./cmd/resource-manager

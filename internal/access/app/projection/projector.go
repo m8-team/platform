@@ -221,6 +221,7 @@ func newRelationship(tenant domain.TenantID, resource domain.Resource, relation 
 // directRelations are the only writable permission edges in m8.zed v1.
 // GraphPermission itself is a computed SpiceDB permission, never a relation.
 var directRelations = map[string]map[string]string{
+	"tenant":           {"create_organization": "organization_creator"},
 	"organization":     {"view": "viewer", "edit": "editor", "manage": "manager", "delete": "deleter"},
 	"workspace":        {"view": "viewer", "edit": "editor", "manage": "manager", "delete": "deleter"},
 	"environment":      {"view": "viewer", "edit": "editor", "manage": "manager", "deploy": "deployer"},
@@ -230,6 +231,9 @@ var directRelations = map[string]map[string]string{
 func (p *Projector) directRelation(ctx context.Context, tenant domain.TenantID, scope domain.Resource, permission domain.Permission) (string, error) {
 	if err := scope.Validate(); err != nil {
 		return "", err
+	}
+	if scope.Type() == "tenant" && scope.ID() != string(tenant) {
+		return "", ErrUnsupportedResource
 	}
 	defs, ok := directRelations[scope.Type()]
 	if !ok {

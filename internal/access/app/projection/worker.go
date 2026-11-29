@@ -25,6 +25,7 @@ const (
 	KindRoleBinding       Kind = "ROLE_BINDING"
 	KindGrant             Kind = "ACCESS_GRANT"
 	KindProfileAssignment Kind = "PROFILE_ASSIGNMENT"
+	KindRMTenant          Kind = "RM_TENANT"
 	KindRMOrganization    Kind = "RM_ORGANIZATION"
 	KindRMWorkspace       Kind = "RM_WORKSPACE"
 	KindRMEnvironment     Kind = "RM_ENVIRONMENT"
@@ -48,7 +49,7 @@ func (k Key) Validate() error {
 	if k.Kind != KindRoleBinding && k.Kind != KindGrant && k.Kind != KindProfileAssignment && !IsResourceKind(k.Kind) {
 		return ErrInvalidEvent
 	}
-	if !canonicalAggregateID.MatchString(k.AggregateID) {
+	if !canonicalAggregateID.MatchString(k.AggregateID) || (k.Kind == KindRMTenant && k.AggregateID != string(k.TenantID)) {
 		return ErrInvalidEvent
 	}
 	return nil
@@ -262,7 +263,7 @@ func (w *Worker) runTransition(ctx context.Context, key Key, eventRevision int64
 		desired, err = w.projector.grantRelationships(ctx, snapshot.Grant, true)
 	case KindProfileAssignment:
 		desired, err = w.projector.profileAssignmentRelationships(ctx, snapshot.Profile)
-	case KindRMOrganization, KindRMWorkspace, KindRMEnvironment, KindRMWorkloadService:
+	case KindRMTenant, KindRMOrganization, KindRMWorkspace, KindRMEnvironment, KindRMWorkloadService:
 		desired, err = resourceRelationships(key, snapshot.Resource)
 	default:
 		return cp, ErrInvalidEvent
