@@ -187,6 +187,11 @@ func TestIntegrationCanonicalPredecessorBarrier(t *testing.T) {
 		t.Fatal(err)
 	}
 	old, next, pod := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	if err := owner.ActivateReplicaSet(ctx, "test", "publisher-0", uuid.NewString(), true, nil, func(context.Context) (bool, error) {
+		return true, nil
+	}); err != nil {
+		t.Fatalf("activate neighboring StatefulSet: %v", err)
+	}
 	activate := func(uid string, predecessors map[string]int) error {
 		return owner.ActivateReplicaSet(ctx, "test", "publisher", uid, uid == old, predecessors, func(context.Context) (bool, error) {
 			return true, nil

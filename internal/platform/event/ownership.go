@@ -156,7 +156,7 @@ func (s ReplicaSlot) checkRetirement(ctx context.Context, tx query.TxActor, name
 			return err
 		}
 		parts := strings.Split(key, "/")
-		if len(parts) != 3 {
+		if len(parts) != 3 || parts[1] == "" {
 			continue
 		}
 		podSet, ordinal, err := statefulSetOrdinal(parts[2])
