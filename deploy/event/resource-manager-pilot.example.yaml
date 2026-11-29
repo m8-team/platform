@@ -75,8 +75,10 @@ spec:
               value: /run/identity/client-secret
             - name: M8_RM_ACCESS_URL
               value: https://access.stage.example.com
+            - name: M8_RM_ACCESS_AUDIENCE
+              value: m8-access-stage
             - name: M8_RM_ORGANIZATION_CREATE_ACTION
-              value: REPLACE_WITH_APPROVED_TENANT_SCOPED_ACTION
+              value: resourcemanager.organization.create
             - name: M8_RM_PILOT_TLS_CERT_FILE
               value: /run/tls/tls.crt
             - name: M8_RM_PILOT_TLS_KEY_FILE

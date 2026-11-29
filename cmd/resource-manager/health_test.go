@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/m8-team/platform/internal/platform/health"
 )
@@ -54,4 +55,22 @@ func (r *capturingHealthRegistry) Register(registration health.Config) error {
 
 func (r *capturingHealthRegistry) Snapshot(context.Context, health.Kind) health.Snapshot {
 	return health.Snapshot{}
+}
+
+func TestPilotCertificateReadiness(t *testing.T) {
+	for _, tc := range []struct {
+		expires time.Time
+		want    health.Status
+	}{
+		{time.Now().Add(time.Hour), health.StatusHealthy},
+		{time.Now().Add(-time.Hour), health.StatusUnhealthy},
+	} {
+		registry := &capturingHealthRegistry{}
+		if err := registerPilotCertificateCheck(registry, tc.expires); err != nil {
+			t.Fatal(err)
+		}
+		if got := registry.registrations[0].Check(t.Context()); got.Status != tc.want {
+			t.Errorf("certificate readiness = %s, want %s", got.Status, tc.want)
+		}
+	}
 }

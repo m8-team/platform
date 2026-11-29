@@ -1,0 +1,8 @@
+-- Run against the Resource Manager database and select the authoritative
+-- table prefix at execution time. Read-only, without receipt or payload data.
+SELECT aggregate_type, event_type, topic, status,
+       COUNT(*) AS record_count, MIN(created_at) AS oldest_record,
+       MAX(created_at) AS newest_record, MAX(attempt_count) AS max_attempts
+FROM `m8-resource-manager/outbox`
+GROUP BY aggregate_type, event_type, topic, status
+ORDER BY aggregate_type, event_type, topic, status;

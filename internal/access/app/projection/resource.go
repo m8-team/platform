@@ -18,13 +18,15 @@ type ResourceState struct {
 
 func IsResourceKind(kind Kind) bool {
 	switch kind {
-	case KindRMOrganization, KindRMWorkspace, KindRMEnvironment, KindRMWorkloadService:
+	case KindRMTenant, KindRMOrganization, KindRMWorkspace, KindRMEnvironment, KindRMWorkloadService:
 		return true
 	}
 	return false
 }
 func ResourceTypeForKind(kind Kind) (string, error) {
 	switch kind {
+	case KindRMTenant:
+		return "tenant", nil
 	case KindRMOrganization:
 		return "organization", nil
 	case KindRMWorkspace:
@@ -38,6 +40,8 @@ func ResourceTypeForKind(kind Kind) (string, error) {
 }
 func KindForResourceType(kind string) (Kind, error) {
 	switch kind {
+	case "tenant":
+		return KindRMTenant, nil
 	case "organization":
 		return KindRMOrganization, nil
 	case "workspace":
@@ -52,7 +56,7 @@ func KindForResourceType(kind string) (Kind, error) {
 
 func (s ResourceState) Validate(key Key, revision int64) error {
 	kind, err := ResourceTypeForKind(key.Kind)
-	if err != nil || s.TenantID != key.TenantID || s.Resource.Type() != kind || s.Resource.ID() != key.AggregateID ||
+	if key.Validate() != nil || err != nil || s.TenantID != key.TenantID || s.Resource.Type() != kind || s.Resource.ID() != key.AggregateID ||
 		s.Revision == 0 || s.Revision != uint64(revision) || s.Resource.Validate() != nil {
 		return ErrInvalidEvent
 	}

@@ -4,10 +4,13 @@ on:
   pull_request:
     paths:
       - "internal/resourcemanager/**"
+      - "internal/integration/accessrm/**"
+      - "internal/access/**"
       - "internal/platform/event/**"
       - "cmd/resource-manager/**"
       - "deploy/event/schema.yql"
       - "deploy/event/resource-manager-auth-staging.sh"
+      - "deploy/event/resource-manager-pilot.example.yaml"
       - ".github/workflows/resource-manager-query-tests.yml"
       - "go.mod"
       - "go.sum"
@@ -15,10 +18,13 @@ on:
     branches: [main]
     paths:
       - "internal/resourcemanager/**"
+      - "internal/integration/accessrm/**"
+      - "internal/access/**"
       - "internal/platform/event/**"
       - "cmd/resource-manager/**"
       - "deploy/event/schema.yql"
       - "deploy/event/resource-manager-auth-staging.sh"
+      - "deploy/event/resource-manager-pilot.example.yaml"
       - ".github/workflows/resource-manager-query-tests.yml"
       - "go.mod"
       - "go.sum"
@@ -88,5 +94,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Verify the Resource Manager binary with trusted identity and Access
+      - name: Verify the Resource Manager binary with trusted identity, Access and two publishers
+        env:
+          M8_RM_STAGING_LOAD_DURATION: 1m
+          M8_RM_STAGING_LOAD_REPLICAS: "2"
+          M8_RM_STAGING_LOAD_CLIENTS: "4"
         run: bash deploy/event/resource-manager-auth-staging.sh

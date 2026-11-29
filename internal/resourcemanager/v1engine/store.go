@@ -18,6 +18,7 @@ import (
 
 var (
 	ErrInvalid  = errors.New("invalid resource")
+	ErrInactive = errors.New("resource is inactive")
 	ErrNotFound = errors.New("resource not found")
 	ErrConflict = errors.New("resource conflict")
 )

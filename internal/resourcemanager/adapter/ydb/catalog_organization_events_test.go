@@ -38,11 +38,23 @@ type pilotPrincipal struct{}
 
 type pilotAuthorizer struct{}
 
-func (pilotAuthorizer) AuthorizeOrganizationCreation(ctx context.Context, tenant string, _ int64) (ports.OrganizationCreationDecision, error) {
+func (pilotAuthorizer) AuthenticateOrganizationCaller(ctx context.Context) (ports.OrganizationPrincipal, error) {
+	tenant, ok := ctx.Value(pilotPrincipal{}).(string)
+	if !ok {
+		return ports.OrganizationPrincipal{}, ports.ErrOrganizationCreateDenied
+	}
+	return ports.OrganizationPrincipal{TenantID: tenant, PrincipalID: "test-principal", ExpiresAt: time.Now().Add(15 * time.Second)}, nil
+}
+
+func (pilotAuthorizer) AuthorizeOrganizationCreation(ctx context.Context, _ ports.OrganizationPrincipal, tenant string, _ int64) (ports.OrganizationCreationDecision, error) {
 	if ctx.Value(pilotPrincipal{}) != tenant {
 		return ports.OrganizationCreationDecision{}, ports.ErrOrganizationCreateDenied
 	}
 	return ports.OrganizationCreationDecision{TenantID: tenant, PrincipalID: "test-principal", ExpiresAt: time.Now().Add(15 * time.Second)}, nil
+}
+
+func (pilotAuthorizer) AuthorizeOrganizationReplay(context.Context, ports.OrganizationCreationDecision, string) error {
+	return nil
 }
 
 type pilotFixture struct {
@@ -284,6 +296,9 @@ func TestIntegrationOrganizationNativeEvent(t *testing.T) {
 	if end != 2 {
 		t.Fatalf("topic contains %d events, want 2", end)
 	}
+	if replay, err := f.legacy.Create(ctx, input, "native"); err != nil || replay.ID != first.ID {
+		t.Fatalf("legacy rollback replay of a native receipt: %+v %v", replay, err)
+	}
 	if err := f.db.Topic().Drop(ctx, f.path); err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +348,12 @@ func BenchmarkOrganizationCreation(b *testing.B) {
 					if err != nil {
 						b.Fatal(err)
 					}
-					if _, err := (pilotAuthorizer{}).AuthorizeOrganizationCreation(f.ctx, parent.ID, parent.Revision); err != nil {
+					authorizer := pilotAuthorizer{}
+					principal, err := authorizer.AuthenticateOrganizationCaller(f.ctx)
+					if err != nil {
+						b.Fatal(err)
+					}
+					if _, err := authorizer.AuthorizeOrganizationCreation(f.ctx, principal, parent.ID, parent.Revision); err != nil {
 						b.Fatal(err)
 					}
 				}
@@ -498,7 +518,7 @@ func TestIntegrationOrganizationNativeTenantIsolation(t *testing.T) {
 	if _, err := f.legacy.ChangeState(f.ctx, v1engine.Tenant, other.ID, other.Revision, "SUSPENDED"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.native.Create(otherActor, otherInput, "inactive"); !errors.Is(err, v1engine.ErrConflict) {
+	if _, err := f.native.Create(otherActor, otherInput, "inactive"); !errors.Is(err, v1engine.ErrInactive) {
 		t.Fatalf("organization accepted inactive Tenant parent: %v", err)
 	}
 }
