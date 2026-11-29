@@ -1,6 +1,8 @@
 # ADR-0002 — Native YDB Transactional Events
 
-- Status: Proposed implementation; architecture directed by the user
+- Status: User-directed architectural baseline v1.2.1; formal repository approval pending PR review
+- Baseline implementation: `3ca31c6feeb550cbc721678faea8e5378b5c0844` (PRs #77 and #78)
+- Decision recorded: 2026-11-29
 - Date: 2026-11-27
 - Affected: shared event infrastructure and future module-by-module migration
 - Requirements: ARCH-001, ARCH-002, ARCH-003, ARCH-006, DATA-002, DATA-003
@@ -11,8 +13,8 @@ Use one versioned Protobuf Event envelope and a flat shared Go package.
 YDB coordinates one native serializable read-write transaction containing
 state, optional command receipt and required topic writes. The transaction
 owner runs the transaction through the protected Publisher. The Publisher
-supplies the business callback with a scoped actor and publication function,
-and aborts an attempt after a publication failure. The SDK handles transactional
+supplies the business callback with an attempt-local `*event.Transaction`,
+and aborts an attempt after a publication or transactional read failure. The SDK handles transactional
 writer initialization, staging, flush, cleanup and supported retries.
 
 Module owners define event types and typed constructors and own trusted
@@ -77,7 +79,9 @@ conditions and unverified scenarios.
 
 - **Native keyed MultiWriter** routes an aggregate within configured partition
   bounds and supports batches spanning partitions. It opens a stream for each
-  touched partition and creates producer IDs per transaction attempt.
+  touched partition. The selected protected implementation reuses a stable
+  prefix with SDK-managed partition suffixes; random per-attempt identities
+  are retained only in isolated negative controls and benchmarks.
 - **Native Single Writer** has one stream initialization per writer. It can
   support a fixed-partition workload, while multi-partition routing would need
   additional coordination or an explicit partition policy. The benchmark
@@ -106,7 +110,8 @@ loss of a tablet-hosting process in a replicated test cluster. The metadata
 soak directly samples retained source records from the YDB partition tablet.
 A separate live test confirms TTL cleanup below the partition start offset
 and retention of records whose offsets still exist. Size the hottest
-partition using observed attempt rate, source TTL and message retention, and
+partition using stable slot counts, historical incarnations, split partitions,
+other writers, source TTL and message retention, and
 verify the actual production failure domains and recovery budget before
 enabling writes. See the [Event Layer README](../../../internal/platform/event/README.md)
 for commands, scope of evidence and migration constraints.
@@ -137,3 +142,47 @@ telemetry, workload sizing and repeatable split evidence under target
 settings, independent failure domains and coordinated backup/restore as
 explicit gates. The local four-slot protected fixture observed a split,
 verified both children and resumed after committed offsets.
+
+## Normative M8 Event v1.2.1 baseline
+
+The user directs v1.2.1 to be the baseline for subsequent M8 module integrations.
+This freezes architectural invariants, not SDK patch versions or proven bug fixes.
+Formal architecture/security review and merge follow the repository approval model;
+this record is not an independent human review or authorization to deploy.
+
+New or migrated event-producing mutations MUST use the protected Publisher in the
+same native YDB SERIALIZABLE_RW transaction as authoritative state and applicable
+command receipts. Keep the native transaction private; use typed query parameters
+and attempt-scoped Exec, QueryRow, Publish and bounded ReadBatch. Never pass
+arbitrary ExecuteOption values or commit from the business callback. Preserve one
+nonempty batch per physical topic per attempt, SDK-managed writer lifecycle,
+sequence numbers and retries. Keep one stable producer lane per replica and
+canonical ownership/guard tables, generation checks, controller activation and
+retirement barrier. No random production producer identity or independent
+state/event commit. Stable event IDs and command idempotency remain module-owned.
+Do not assume strict cross-replica event order or exactly-once external effects.
+
+Keep domain code independent of protobuf and infrastructure. Modules own typed
+payload contracts and event obligations, tenant/subject authorization, aggregate
+revision, single-writer boundaries, receipt reconciliation and consumer recovery.
+Consumers must not read another module's storage or acknowledge transactional
+input outside the native transaction. Separate event type, identity and routing
+from command identity and projection consistency. Do not introduce a second event
+bus, generic outbox, producer pool or consumer framework without a new reviewed ADR.
+Existing module outboxes remain until a separately reviewed cutover drains or
+reconciles outstanding records; never silently dual-publish or discard them.
+
+Evidence: final PR #78 head and main share tree
+`4330c1cec4bd47a9278ddbb328d7829c74d265bf`; Event Layer CI run 46246447978
+passed all four jobs. Verified on YDB 26.3.1.25 / Go SDK v3.157.1. The extended
+30-minute soak (56,322 events, 16 retained source IDs) is reported in PR #77,
+not an independently repeated production capacity test.
+
+Next step: a single Resource Manager CreateResource vertical slice in a disposable
+or staging environment. Preserve existing authorization, ownership and contract
+semantics; do not activate production traffic or migrate Access as part of this
+baseline decision. Production remains gated by actual workload SLOs, canonical
+bootstrap inventory, telemetry and retained-source metrics, target failure domains,
+coordinator failure, count-cap eviction and coordinated disaster recovery.
+Table-only restore did not restore topic messages or consumer offsets in the
+local drill. Record future changes to these invariants in a reviewed ADR.
