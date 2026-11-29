@@ -21,7 +21,7 @@ func prepareResourceCatalogSchema(ctx context.Context, db *sql.DB, prefix string
 }
 
 func prepareResourceMigration(ctx context.Context, db *sql.DB, prefix, migration string) error {
-	file := filepath.Join("..", "..", "..", "..", "docs", "executable-baseline", "data", "ydb", "m8-resource-manager", migration)
+	file := filepath.Join("testdata", migration)
 	src, err := os.ReadFile(file)
 	if err != nil {
 		return err

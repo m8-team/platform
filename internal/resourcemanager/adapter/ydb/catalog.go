@@ -17,7 +17,10 @@ import (
 	"github.com/m8-team/platform/internal/resourcemanager/v1engine"
 )
 
-type Catalog struct{ store *Store }
+type Catalog struct {
+	store             *Store
+	organizationPilot *organizationPilot
+}
 
 func NewCatalog(db *sql.DB, prefix string) (*Catalog, error) {
 	s, err := NewStore(db, prefix)
@@ -40,11 +43,21 @@ func orgHeadsTable() string                 { return "`m8-resource-manager/org_s
 func outboxTable() string                   { return "`m8-resource-manager/outbox`" }
 func envKeysTable() string                  { return "`m8-resource-manager/resource_environment_keys`" }
 
-func scanResource(row *sql.Row) (v1engine.Record, error) {
+const selectResource = "DECLARE $kind AS Utf8; DECLARE $id AS Utf8; SELECT kind,id,tenant_id,owner_kind,owner_id,organization_id,display_name,description,labels_json,state,revision,environment_key,created_at,updated_at,deleted_at FROM %s WHERE kind=$kind AND id=$id;"
+
+const selectCreateRequest = "DECLARE $scope AS Utf8; DECLARE $key AS Utf8; SELECT request_hash,resource_kind,resource_id FROM %s WHERE scope=$scope AND idempotency_key=$key;"
+
+const insertResource = "DECLARE $kind AS Utf8;DECLARE $id AS Utf8;DECLARE $tenant AS Utf8;DECLARE $ownerKind AS Utf8;DECLARE $owner AS Utf8;DECLARE $org AS Utf8;DECLARE $name AS Utf8;DECLARE $description AS Utf8;DECLARE $labels AS Utf8;DECLARE $state AS Utf8;DECLARE $revision AS Int64;DECLARE $env AS Utf8;DECLARE $now AS Timestamp; INSERT INTO %s (kind,id,tenant_id,owner_kind,owner_id,organization_id,display_name,description,labels_json,state,revision,environment_key,created_at,updated_at) VALUES($kind,$id,$tenant,$ownerKind,$owner,$org,$name,$description,$labels,$state,$revision,$env,$now,$now);"
+
+const insertOrgHead = "DECLARE $tenant AS Utf8;DECLARE $org AS Utf8;DECLARE $snap AS Utf8;DECLARE $now AS Timestamp; INSERT INTO %s (tenant_id,organization_id,active_revision,active_snapshot_id,updated_at) VALUES($tenant,$org,1u,$snap,$now);"
+
+const insertCreateRequest = "DECLARE $scope AS Utf8;DECLARE $key AS Utf8;DECLARE $hash AS String;DECLARE $kind AS Utf8;DECLARE $id AS Utf8;DECLARE $now AS Timestamp; INSERT INTO %s (scope,idempotency_key,request_hash,resource_kind,resource_id,created_at) VALUES($scope,$key,$hash,$kind,$id,$now);"
+
+func scanResource(row interface{ Scan(...any) error }) (v1engine.Record, error) {
 	var r v1engine.Record
 	var k, ownerKind string
-	var labelsJSON sql.NullString
-	var deletedAt sql.NullTime
+	var labelsJSON *string
+	var deletedAt *time.Time
 	err := row.Scan(&k, &r.ID, &r.TenantID, &ownerKind, &r.Owner.ID, &r.OrganizationID, &r.Name, &r.Description, &labelsJSON, &r.State, &r.Revision, &r.EnvironmentKey, &r.CreatedAt, &r.UpdatedAt, &deletedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -54,19 +67,17 @@ func scanResource(row *sql.Row) (v1engine.Record, error) {
 	}
 	r.Kind = v1engine.Kind(k)
 	r.Owner.Kind = v1engine.Kind(ownerKind)
-	if labelsJSON.Valid && labelsJSON.String != "" {
-		if err := json.Unmarshal([]byte(labelsJSON.String), &r.Labels); err != nil {
+	if labelsJSON != nil && *labelsJSON != "" {
+		if err := json.Unmarshal([]byte(*labelsJSON), &r.Labels); err != nil {
 			return r, fmt.Errorf("decode resource labels: %w", err)
 		}
 	}
-	if deletedAt.Valid {
-		r.DeletedAt = &deletedAt.Time
-	}
+	r.DeletedAt = deletedAt
 	return r, nil
 }
 func (c *Catalog) get(ctx context.Context, q queryer, kind v1engine.Kind, id string) (v1engine.Record, error) {
 	return scanResource(q.QueryRowContext(ctx, c.stmt(fmt.Sprintf(
-		"DECLARE $kind AS Utf8; DECLARE $id AS Utf8; SELECT kind,id,tenant_id,owner_kind,owner_id,organization_id,display_name,description,labels_json,state,revision,environment_key,created_at,updated_at,deleted_at FROM %s WHERE kind=$kind AND id=$id;",
+		selectResource,
 		resourceTable())), sql.Named("kind", string(kind)), sql.Named("id", id)))
 }
 func (c *Catalog) Get(ctx context.Context, kind v1engine.Kind, id string) (v1engine.Record, error) {
@@ -93,7 +104,7 @@ func createHash(r v1engine.Record) (string, error) {
 func (c *Catalog) lookupRequest(ctx context.Context, q queryer, scope, key string) (string, string, string, error) {
 	var hash, kind, id string
 	err := q.QueryRowContext(ctx, c.stmt(fmt.Sprintf(
-		"DECLARE $scope AS Utf8; DECLARE $key AS Utf8; SELECT request_hash,resource_kind,resource_id FROM %s WHERE scope=$scope AND idempotency_key=$key;", createTable())),
+		selectCreateRequest, createTable())),
 		sql.Named("scope", scope), sql.Named("key", key)).Scan(&hash, &kind, &id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", "", nil
@@ -113,6 +124,9 @@ func (c *Catalog) Create(ctx context.Context, r v1engine.Record, idem string) (v
 	}
 	if r.Kind == v1engine.Environment && r.EnvironmentKey == "" {
 		return v1engine.Record{}, v1engine.ErrInvalid
+	}
+	if c.organizationPilot != nil && r.Kind == v1engine.Organization {
+		return c.createOrganization(ctx, r, idem)
 	}
 	hash, err := createHash(r)
 	if err != nil {
@@ -182,7 +196,7 @@ func (c *Catalog) Create(ctx context.Context, r v1engine.Record, idem string) (v
 		r.TenantID = id
 	}
 	_, err = tx.ExecContext(ctx, c.stmt(fmt.Sprintf(
-		"DECLARE $kind AS Utf8;DECLARE $id AS Utf8;DECLARE $tenant AS Utf8;DECLARE $ownerKind AS Utf8;DECLARE $owner AS Utf8;DECLARE $org AS Utf8;DECLARE $name AS Utf8;DECLARE $description AS Utf8;DECLARE $labels AS Utf8;DECLARE $state AS Utf8;DECLARE $revision AS Int64;DECLARE $env AS Utf8;DECLARE $now AS Timestamp; INSERT INTO %s (kind,id,tenant_id,owner_kind,owner_id,organization_id,display_name,description,labels_json,state,revision,environment_key,created_at,updated_at) VALUES($kind,$id,$tenant,$ownerKind,$owner,$org,$name,$description,$labels,$state,$revision,$env,$now,$now);", resourceTable())),
+		insertResource, resourceTable())),
 		sql.Named("kind", string(r.Kind)), sql.Named("id", id), sql.Named("tenant", r.TenantID),
 		sql.Named("ownerKind", string(r.Owner.Kind)), sql.Named("owner", r.Owner.ID),
 		sql.Named("org", r.OrganizationID), sql.Named("name", r.Name), sql.Named("description", r.Description), sql.Named("labels", string(labelsJSON)),
@@ -198,7 +212,7 @@ func (c *Catalog) Create(ctx context.Context, r v1engine.Record, idem string) (v
 			return v1engine.Record{}, err
 		}
 		_, err = tx.ExecContext(ctx, c.stmt(fmt.Sprintf(
-			"DECLARE $tenant AS Utf8;DECLARE $org AS Utf8;DECLARE $snap AS Utf8;DECLARE $now AS Timestamp; INSERT INTO %s (tenant_id,organization_id,active_revision,active_snapshot_id,updated_at) VALUES($tenant,$org,1u,$snap,$now);", orgHeadsTable())),
+			insertOrgHead, orgHeadsTable())),
 			sql.Named("tenant", r.TenantID), sql.Named("org", r.ID), sql.Named("snap", snapshot), sql.Named("now", now))
 		if err != nil {
 			return v1engine.Record{}, err
@@ -210,7 +224,7 @@ func (c *Catalog) Create(ctx context.Context, r v1engine.Record, idem string) (v
 			return v1engine.Record{}, err
 		}
 	}
-	_, err = tx.ExecContext(ctx, c.stmt(fmt.Sprintf("DECLARE $scope AS Utf8;DECLARE $key AS Utf8;DECLARE $hash AS String;DECLARE $kind AS Utf8;DECLARE $id AS Utf8;DECLARE $now AS Timestamp; INSERT INTO %s (scope,idempotency_key,request_hash,resource_kind,resource_id,created_at) VALUES($scope,$key,$hash,$kind,$id,$now);", createTable())),
+	_, err = tx.ExecContext(ctx, c.stmt(fmt.Sprintf(insertCreateRequest, createTable())),
 		sql.Named("scope", scope), sql.Named("key", idem), sql.Named("hash", []byte(hash)), sql.Named("kind", string(r.Kind)), sql.Named("id", id), sql.Named("now", now))
 	if err != nil {
 		return v1engine.Record{}, err

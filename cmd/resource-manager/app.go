@@ -34,6 +34,7 @@ func appOptions(cfg Config) []fx.Option {
 			YDBDSN:               cfg.YDBDSN,
 			YDBTablePrefix:       cfg.YDBTablePrefix,
 			AccessModelRevision:  cfg.AccessModelRevision,
+			OrganizationEvents:   cfg.OrganizationEvents,
 		}),
 		grpcadapter.Module(),
 	}

@@ -4,12 +4,20 @@ on:
   pull_request:
     paths:
       - "internal/resourcemanager/**"
+      - "internal/platform/event/**"
+      - "cmd/resource-manager/**"
+      - "deploy/event/schema.yql"
+      - ".github/workflows/resource-manager-query-tests.yml"
       - "go.mod"
       - "go.sum"
   push:
     branches: [main]
     paths:
       - "internal/resourcemanager/**"
+      - "internal/platform/event/**"
+      - "cmd/resource-manager/**"
+      - "deploy/event/schema.yql"
+      - ".github/workflows/resource-manager-query-tests.yml"
       - "go.mod"
       - "go.sum"
 
@@ -27,5 +35,44 @@ jobs:
           cache: true
       - name: Run Resource Manager query and adapter tests
         run: go test -count=1 ./internal/resourcemanager/...
+      - name: Race-test Resource Manager
+        run: go test -race -count=1 ./internal/resourcemanager/...
       - name: Vet Resource Manager query and adapter
         run: go vet ./internal/resourcemanager/...
+
+  organization-native-live-ydb:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      M8_RM_TEST_YDB_DSN: grpc://127.0.0.1:2136/local
+      M8_RM_TEST_YDB_BOOTSTRAP: "1"
+      M8_RM_PILOT_YDB_REQUIRED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Start disposable YDB
+        run: |
+          docker run -d --hostname localhost --name m8-rm-pilot-ydb \
+            -p 127.0.0.1:2136:2136 -e GRPC_PORT=2136 ydbplatform/local-ydb:26.3.1.25
+          for attempt in {1..40}; do
+            if docker exec m8-rm-pilot-ydb /health_check >/dev/null 2>&1; then exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - name: Verify legacy compatibility
+        run: |
+          M8_RM_TEST_YDB_PREFIX=/local/rm_catalog go test -count=1 -v -run '^TestIntegrationUnifiedCatalogAndAtomicOrganization$' ./internal/resourcemanager/adapter/ydb
+          M8_RM_TEST_YDB_PREFIX=/local/rm_structure go test -count=1 -v -run '^TestIntegrationYDBOrgStructure$' ./internal/resourcemanager/adapter/ydb
+      - name: Verify transactional Organization creation
+        run: go test -race -count=1 -timeout=4m -v -run '^TestIntegrationOrganizationNative' ./internal/resourcemanager/adapter/ydb
+      - name: Verify one-minute native workload and event set
+        run: go test -run '^$' -bench '^BenchmarkOrganizationCreation$/^native$' -benchtime=60s -count=1 -timeout=5m ./internal/resourcemanager/adapter/ydb
+      - name: YDB diagnostics
+        if: failure()
+        run: docker logs --tail=150 m8-rm-pilot-ydb
+      - name: Remove disposable YDB
+        if: always()
+        run: docker rm -f m8-rm-pilot-ydb

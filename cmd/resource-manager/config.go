@@ -9,6 +9,7 @@ import (
 	"time"
 
 	grpcserver "github.com/m8-team/platform/internal/platform/server/grpc"
+	"github.com/m8-team/platform/internal/resourcemanager"
 )
 
 const (
@@ -45,6 +46,7 @@ type Config struct {
 	YDBDSN               string
 	YDBTablePrefix       string
 	AccessModelRevision  string
+	OrganizationEvents   resourcemanager.OrganizationEventConfig
 }
 
 func LoadConfig() (Config, error) {
@@ -86,6 +88,14 @@ func loadConfig(lookup func(string) (string, bool)) (Config, error) {
 		YDBDSN:               stringEnv(lookup, envYDBDSN, ""),
 		YDBTablePrefix:       stringEnv(lookup, envYDBPrefix, "/local/m8"),
 		AccessModelRevision:  stringEnv(lookup, envAccessRevision, ""),
+		OrganizationEvents: resourcemanager.OrganizationEventConfig{
+			Topic:          stringEnv(lookup, "M8_RM_ORGANIZATION_PILOT_TOPIC", ""),
+			Namespace:      stringEnv(lookup, "POD_NAMESPACE", ""),
+			StatefulSetUID: stringEnv(lookup, "STATEFULSET_UID", ""),
+			PodName:        stringEnv(lookup, "POD_NAME", ""),
+			PodUID:         stringEnv(lookup, "POD_UID", ""),
+			TokenFile:      stringEnv(lookup, "YDB_TOKEN_FILE", ""),
+		},
 		HealthHTTP: HealthHTTPConfig{
 			Address: healthHTTPAddress,
 		},

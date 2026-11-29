@@ -1,0 +1,86 @@
+# Disposable staging template. Use an image with a trusted OrganizationCreationAuthorizer Fx provider.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: resource-manager-pilot
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: resource-manager-pilot
+spec:
+  clusterIP: None
+  selector:
+    app: resource-manager-pilot
+  ports:
+    - port: 8081
+      name: http
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: resource-manager-pilot
+spec:
+  serviceName: resource-manager-pilot
+  replicas: 0 # Provision at zero, inject the controller UID, then scale.
+  selector:
+    matchLabels:
+      app: resource-manager-pilot
+  template:
+    metadata:
+      labels:
+        app: resource-manager-pilot
+    spec:
+      serviceAccountName: resource-manager-pilot
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: resource-manager-pilot
+          image: registry.example.com/m8/resource-manager-pilot:REPLACE
+          ports:
+            - containerPort: 8081
+              name: http
+          env:
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: STATEFULSET_UID
+              value: REPLACE_WITH_STATEFULSET_UID
+            - name: M8_RM_YDB_DSN
+              value: grpcs://staging-ydb.example.com:2135/rm_pilot
+            - name: M8_RM_YDB_TABLE_PREFIX
+              value: /rm_pilot/catalog
+            - name: M8_RM_ORGANIZATION_PILOT_TOPIC
+              value: /rm_pilot/organization_events_pilot
+            - name: M8_RM_ALLOW_UNAUTHENTICATED
+              value: "false"
+            - name: YDB_TOKEN_FILE
+              value: /run/ydb/token
+          startupProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+          volumeMounts:
+            - name: credentials
+              mountPath: /run/ydb
+              readOnly: true
+      volumes:
+        - name: credentials
+          secret:
+            secretName: resource-manager-pilot-ydb
