@@ -24,7 +24,7 @@ import (
 func Module() fx.Option {
 	return fx.Module("resource-manager-v1-grpc",
 		fx.Provide(v1engine.NewStore),
-		fx.Provide(provideOrgStructureStore),
+		fx.Provide(provideResourceStorage),
 		fx.Provide(newConfiguredOrgStructureServer),
 		fx.Provide(fx.Annotate(newOrgStructureRegistration, fx.ResultTags(grpcserver.RegistrationResultTag))),
 		fx.Provide(newConfiguredResourceServer),
@@ -103,7 +103,21 @@ func provideOrgStructureStore(cfg resourcemanager.Config, lifecycle fx.Lifecycle
 	return store, nil
 }
 
-func newConfiguredResourceServer(store *v1engine.Store, cfg resourcemanager.Config, orgStore orgstructure.Store) (*ResourceServer, error) {
+type resourceServerParams struct {
+	fx.In
+	Store    *v1engine.Store
+	Config   resourcemanager.Config
+	OrgStore orgstructure.Store
+	Pilot    *organizationPilotBackend
+}
+
+func newConfiguredResourceServer(p resourceServerParams) (*ResourceServer, error) {
+	store, cfg, orgStore := p.Store, p.Config, p.OrgStore
+	if p.Pilot != nil {
+		server := NewDurableResourceServer(p.Pilot.catalog, cfg)
+		server.pilot = p.Pilot
+		return server, nil
+	}
 	if cfg.YDBDSN != "" {
 		ydbStore, ok := orgStore.(*ydb.Store)
 		if !ok {

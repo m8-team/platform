@@ -1,0 +1,116 @@
+# Disposable template. Use reviewed stage-specific identity and Access settings.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: resource-manager-pilot
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: resource-manager-pilot
+spec:
+  clusterIP: None
+  selector:
+    app: resource-manager-pilot
+  ports:
+    - port: 8081
+      name: http
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: resource-manager-pilot
+spec:
+  serviceName: resource-manager-pilot
+  replicas: 0 # Provision at zero, inject the controller UID, then scale.
+  selector:
+    matchLabels:
+      app: resource-manager-pilot
+  template:
+    metadata:
+      labels:
+        app: resource-manager-pilot
+    spec:
+      serviceAccountName: resource-manager-pilot
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: resource-manager-pilot
+          image: registry.example.com/m8/resource-manager-pilot:REPLACE
+          ports:
+            - containerPort: 8081
+              name: http
+          env:
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: STATEFULSET_UID
+              value: REPLACE_WITH_STATEFULSET_UID
+            - name: M8_RM_YDB_DSN
+              value: grpcs://staging-ydb.example.com:2135/rm_pilot
+            - name: M8_RM_YDB_TABLE_PREFIX
+              value: /rm_pilot/catalog
+            - name: M8_RM_ORGANIZATION_PILOT_TOPIC
+              value: /rm_pilot/organization_events_pilot
+            - name: M8_RM_ALLOW_UNAUTHENTICATED
+              value: "false"
+            - name: M8_RM_IDENTITY_INTROSPECTION_URL
+              value: https://identity.stage.example.com/oauth2/introspect
+            - name: M8_RM_IDENTITY_ISSUER
+              value: https://identity.stage.example.com
+            - name: M8_RM_IDENTITY_AUDIENCE
+              value: m8-resource-manager-stage
+            - name: M8_RM_IDENTITY_CLIENT_ID
+              value: resource-manager-stage
+            - name: M8_RM_IDENTITY_CLIENT_SECRET_FILE
+              value: /run/identity/client-secret
+            - name: M8_RM_ACCESS_URL
+              value: https://access.stage.example.com
+            - name: M8_RM_ORGANIZATION_CREATE_ACTION
+              value: REPLACE_WITH_APPROVED_TENANT_SCOPED_ACTION
+            - name: M8_RM_PILOT_TLS_CERT_FILE
+              value: /run/tls/tls.crt
+            - name: M8_RM_PILOT_TLS_KEY_FILE
+              value: /run/tls/tls.key
+            - name: YDB_TOKEN_FILE
+              value: /run/ydb/token
+          startupProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+          volumeMounts:
+            - name: credentials
+              mountPath: /run/ydb
+              readOnly: true
+            - name: identity
+              mountPath: /run/identity
+              readOnly: true
+            - name: tls
+              mountPath: /run/tls
+              readOnly: true
+      volumes:
+        - name: identity
+          secret:
+            secretName: resource-manager-pilot-identity
+        - name: tls
+          secret:
+            secretName: resource-manager-pilot-tls
+        - name: credentials
+          secret:
+            secretName: resource-manager-pilot-ydb

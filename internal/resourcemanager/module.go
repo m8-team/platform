@@ -28,6 +28,12 @@ type Config struct {
 	YDBDSN               string
 	YDBTablePrefix       string
 	AccessModelRevision  string
+	OrganizationEvents   OrganizationEventConfig
+}
+
+// OrganizationEventConfig selects an isolated native topic at process startup.
+type OrganizationEventConfig struct {
+	Topic, Namespace, StatefulSetUID, PodName, PodUID, TokenFile, CAFile string
 }
 
 func Module(cfg Config) fx.Option {

@@ -9,6 +9,8 @@ import (
 	"time"
 
 	grpcserver "github.com/m8-team/platform/internal/platform/server/grpc"
+	"github.com/m8-team/platform/internal/resourcemanager"
+	"github.com/m8-team/platform/internal/resourcemanager/adapter/orgaccess"
 )
 
 const (
@@ -35,16 +37,21 @@ const (
 var ErrInvalidConfigValue = errors.New("invalid config value")
 
 type Config struct {
-	Debug                bool
-	HTTP                 HTTPConfig
-	HealthHTTP           HealthHTTPConfig
-	GRPC                 grpcserver.Config
-	AllowUnauthenticated bool
-	SoftDeleteRetention  time.Duration
-	PageTokenKey         []byte
-	YDBDSN               string
-	YDBTablePrefix       string
-	AccessModelRevision  string
+	Debug                     bool
+	HTTP                      HTTPConfig
+	HealthHTTP                HealthHTTPConfig
+	GRPC                      grpcserver.Config
+	AllowUnauthenticated      bool
+	SoftDeleteRetention       time.Duration
+	PageTokenKey              []byte
+	YDBDSN                    string
+	YDBTablePrefix            string
+	AccessModelRevision       string
+	OrganizationEvents        resourcemanager.OrganizationEventConfig
+	OrganizationAuthorization orgaccess.OrganizationAuthorizationConfig
+	IdentityClientSecretFile  string
+	PilotTLSCertFile          string
+	PilotTLSKeyFile           string
 }
 
 func LoadConfig() (Config, error) {
@@ -86,6 +93,27 @@ func loadConfig(lookup func(string) (string, bool)) (Config, error) {
 		YDBDSN:               stringEnv(lookup, envYDBDSN, ""),
 		YDBTablePrefix:       stringEnv(lookup, envYDBPrefix, "/local/m8"),
 		AccessModelRevision:  stringEnv(lookup, envAccessRevision, ""),
+		OrganizationEvents: resourcemanager.OrganizationEventConfig{
+			Topic:          stringEnv(lookup, "M8_RM_ORGANIZATION_PILOT_TOPIC", ""),
+			CAFile:         stringEnv(lookup, "M8_RM_YDB_CA_FILE", ""),
+			Namespace:      stringEnv(lookup, "POD_NAMESPACE", ""),
+			StatefulSetUID: stringEnv(lookup, "STATEFULSET_UID", ""),
+			PodName:        stringEnv(lookup, "POD_NAME", ""),
+			PodUID:         stringEnv(lookup, "POD_UID", ""),
+			TokenFile:      stringEnv(lookup, "YDB_TOKEN_FILE", ""),
+		},
+		OrganizationAuthorization: orgaccess.OrganizationAuthorizationConfig{
+			IntrospectionURL: stringEnv(lookup, "M8_RM_IDENTITY_INTROSPECTION_URL", ""),
+			Issuer:           stringEnv(lookup, "M8_RM_IDENTITY_ISSUER", ""),
+			Audience:         stringEnv(lookup, "M8_RM_IDENTITY_AUDIENCE", ""),
+			ClientID:         stringEnv(lookup, "M8_RM_IDENTITY_CLIENT_ID", ""),
+			AccessURL:        stringEnv(lookup, "M8_RM_ACCESS_URL", ""),
+			Action:           stringEnv(lookup, "M8_RM_ORGANIZATION_CREATE_ACTION", ""),
+			CAFile:           stringEnv(lookup, "M8_RM_AUTH_CA_FILE", ""),
+		},
+		IdentityClientSecretFile: stringEnv(lookup, "M8_RM_IDENTITY_CLIENT_SECRET_FILE", ""),
+		PilotTLSCertFile:         stringEnv(lookup, "M8_RM_PILOT_TLS_CERT_FILE", ""),
+		PilotTLSKeyFile:          stringEnv(lookup, "M8_RM_PILOT_TLS_KEY_FILE", ""),
 		HealthHTTP: HealthHTTPConfig{
 			Address: healthHTTPAddress,
 		},

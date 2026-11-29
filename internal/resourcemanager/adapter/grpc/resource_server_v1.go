@@ -9,6 +9,7 @@ import (
 	pb "github.com/m8-team/platform/internal/proto/m8/platform/resourcemanager/v1"
 	"github.com/m8-team/platform/internal/resourcemanager"
 	"github.com/m8-team/platform/internal/resourcemanager/app/orgstructure"
+	"github.com/m8-team/platform/internal/resourcemanager/app/ports"
 	"github.com/m8-team/platform/internal/resourcemanager/v1engine"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -23,6 +24,7 @@ type ResourceServer struct {
 	durable   bool
 	devMode   bool
 	bootstrap orgstructure.BootstrapRepository
+	pilot     *organizationPilotBackend
 }
 
 func NewResourceServer(store *v1engine.Store, cfg resourcemanager.Config, bootstrap ...orgstructure.BootstrapRepository) *ResourceServer {
@@ -45,6 +47,8 @@ func asErr(err error) error {
 	switch {
 	case err == nil:
 		return nil
+	case errors.Is(err, ports.ErrOrganizationCreateDenied):
+		return status.Error(codes.PermissionDenied, "organization creation denied")
 	case errors.Is(err, v1engine.ErrInvalid):
 		return status.Error(codes.InvalidArgument, err.Error())
 	case errors.Is(err, v1engine.ErrNotFound):
@@ -164,8 +168,13 @@ func toRecord(r v1engine.Record) *pb.ResourceRecord {
 	return nil
 }
 func (s *ResourceServer) CreateResource(ctx context.Context, req *pb.CreateResourceRequest) (*pb.ResourceRecord, error) {
-	if e := s.guard(); e != nil {
-		return nil, e
+	pilot := s.pilot != nil && req.GetResource().GetOrganization() != nil
+	if !pilot {
+		if e := s.guard(); e != nil {
+			return nil, e
+		}
+	} else if !s.pilot.admitting.Load() {
+		return nil, status.Error(codes.Unavailable, "organization creation is unavailable")
 	}
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "request is required")
@@ -176,6 +185,12 @@ func (s *ResourceServer) CreateResource(ctx context.Context, req *pb.CreateResou
 	}
 	created, e := s.store.Create(ctx, r, req.GetIdempotencyKey())
 	if e != nil {
+		if pilot && errors.Is(e, context.Canceled) {
+			return nil, status.Error(codes.Canceled, "request canceled")
+		}
+		if pilot && errors.Is(e, context.DeadlineExceeded) {
+			return nil, status.Error(codes.DeadlineExceeded, "request deadline exceeded")
+		}
 		return nil, asErr(e)
 	}
 	if created.Kind == v1engine.Organization && !s.durable {
