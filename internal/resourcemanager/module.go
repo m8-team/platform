@@ -33,7 +33,7 @@ type Config struct {
 
 // OrganizationEventConfig selects an isolated native topic at process startup.
 type OrganizationEventConfig struct {
-	Topic, Namespace, StatefulSetUID, PodName, PodUID, TokenFile string
+	Topic, Namespace, StatefulSetUID, PodName, PodUID, TokenFile, CAFile string
 }
 
 func Module(cfg Config) fx.Option {

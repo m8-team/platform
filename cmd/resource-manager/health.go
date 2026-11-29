@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -16,6 +17,7 @@ import (
 	resourcemanagerpb "github.com/m8-team/platform/internal/proto/m8/platform/resourcemanager/v1"
 	"github.com/m8-team/platform/internal/resourcemanager"
 	grpcadapter "github.com/m8-team/platform/internal/resourcemanager/adapter/grpc"
+	"github.com/m8-team/platform/internal/resourcemanager/adapter/orgaccess"
 	"go.uber.org/fx"
 	"google.golang.org/protobuf/encoding/protojson"
 )
@@ -26,6 +28,7 @@ type HealthHTTPConfig struct {
 
 type HTTPConfig struct {
 	Address string
+	tls     *tls.Config
 }
 
 type resourceManagerHTTPHandler struct {
@@ -115,6 +118,9 @@ func newResourceManagerHTTPHandler(
 		return resourceManagerHTTPHandler{}, fmt.Errorf("register org unit change set HTTP gateway: %w", err)
 	}
 
+	if cfg.OrganizationEvents.Topic != "" {
+		return resourceManagerHTTPHandler{Handler: orgaccess.CaptureHTTPAuthorization(gateway)}, nil
+	}
 	return resourceManagerHTTPHandler{Handler: gateway}, nil
 }
 
@@ -148,22 +154,23 @@ func registerResourceManagerHTTPServer(
 	cfg HTTPConfig,
 ) error {
 	cfg = cfg.normalized()
-	return registerHTTPServer(lifecycle, "resource manager http", cfg.Address, handler.Handler)
+	return registerHTTPServer(lifecycle, "resource manager http", cfg.Address, handler.Handler, cfg.tls)
 }
 
 func registerHealthHTTPServer(lifecycle fx.Lifecycle, handler healthHTTPHandler, cfg HealthHTTPConfig) error {
 	cfg = cfg.normalized()
-	return registerHTTPServer(lifecycle, "health http", cfg.Address, handler.Handler)
+	return registerHTTPServer(lifecycle, "health http", cfg.Address, handler.Handler, nil)
 }
 
-func registerHTTPServer(lifecycle fx.Lifecycle, name, address string, handler http.Handler) error {
+func registerHTTPServer(lifecycle fx.Lifecycle, name, address string, handler http.Handler, tlsConfig *tls.Config) error {
 	if address == "" {
 		return fmt.Errorf("%w: %s address is empty", ErrInvalidConfigValue, name)
 	}
 
 	server := &http.Server{
-		Addr:    address,
-		Handler: handler,
+		Addr:      address,
+		Handler:   handler,
+		TLSConfig: tlsConfig,
 	}
 
 	lifecycle.Append(fx.Hook{
@@ -174,6 +181,10 @@ func registerHTTPServer(lifecycle fx.Lifecycle, name, address string, handler ht
 			}
 
 			go func() {
+				if tlsConfig != nil {
+					_ = server.ServeTLS(listener, "", "")
+					return
+				}
 				_ = server.Serve(listener)
 			}()
 

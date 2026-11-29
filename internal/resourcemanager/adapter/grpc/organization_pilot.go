@@ -61,7 +61,11 @@ func provideResourceStorage(p resourceStorageParams) (resourceStorage, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
-	driver, err := sdk.Open(ctx, p.Config.YDBDSN, sdk.WithAccessTokenCredentials(strings.TrimSpace(string(token))))
+	options := []sdk.Option{sdk.WithAccessTokenCredentials(strings.TrimSpace(string(token)))}
+	if cfg.CAFile != "" {
+		options = append(options, sdk.WithCertificatesFromFile(cfg.CAFile))
+	}
+	driver, err := sdk.Open(ctx, p.Config.YDBDSN, options...)
 	if err != nil {
 		return resourceStorage{}, errors.New("connect organization event pilot to YDB")
 	}
