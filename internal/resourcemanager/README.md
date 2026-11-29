@@ -474,3 +474,11 @@ compatibility
 adapter
 is
 necessary.
+
+## Organization native publication hardening
+
+The Organization-only pilot applies an explicit Tenant RoleBinding from
+Access, authenticates the caller before resource resolution, and requires
+current object visibility for independent receipt replay. The command,
+checkpoint bootstrap, credential contract and remaining rollout conditions
+are documented in [the pilot guide](ORGANIZATION_EVENT_PILOT.md).

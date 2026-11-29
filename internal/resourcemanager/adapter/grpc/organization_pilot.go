@@ -39,6 +39,24 @@ type organizationPilotBackend struct {
 	admitting atomic.Bool
 }
 
+// RegisterOrganizationPilotAdmission is installed after both transports so
+// its stop hook closes command admission before the transports begin draining.
+func RegisterOrganizationPilotAdmission(lifecycle fx.Lifecycle, server *ResourceServer) {
+	if server.pilot == nil {
+		return
+	}
+	lifecycle.Append(fx.Hook{
+		OnStart: func(context.Context) error {
+			server.pilot.admitting.Store(true)
+			return nil
+		},
+		OnStop: func(context.Context) error {
+			server.pilot.admitting.Store(false)
+			return nil
+		},
+	})
+}
+
 func provideResourceStorage(p resourceStorageParams) (resourceStorage, error) {
 	cfg := p.Config.OrganizationEvents
 	if cfg.Topic == "" {
@@ -83,13 +101,7 @@ func provideResourceStorage(p resourceStorageParams) (resourceStorage, error) {
 		_ = closeStorage(cleanup)
 		return resourceStorage{}, err
 	}
-	p.Lifecycle.Append(fx.Hook{
-		OnStart: func(context.Context) error { pilot.admitting.Store(true); return nil },
-		OnStop: func(ctx context.Context) error {
-			pilot.admitting.Store(false)
-			return closeStorage(ctx)
-		},
-	})
+	p.Lifecycle.Append(fx.Hook{OnStop: closeStorage})
 	return resourceStorage{Store: store, Pilot: pilot}, nil
 }
 
