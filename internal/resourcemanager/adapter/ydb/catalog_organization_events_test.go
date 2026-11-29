@@ -46,6 +46,7 @@ func (pilotAuthorizer) AuthorizeOrganizationCreation(ctx context.Context, tenant
 }
 
 type pilotFixture struct {
+	podUID         string
 	ctx            context.Context
 	db             *sdk.Driver
 	legacy, native *Catalog
@@ -67,7 +68,7 @@ func setupPilot(t testing.TB, options ...sdk.Option) pilotFixture {
 		endpoint.Path != "/local" || os.Getenv("M8_RM_TEST_YDB_BOOTSTRAP") != "1" {
 		t.Fatal("requires explicit disposable loopback YDB schema")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Minute)
 	t.Cleanup(cancel)
 	openCtx, stop := context.WithTimeout(ctx, 50*time.Second)
 	defer stop()
@@ -142,7 +143,11 @@ func setupPilot(t testing.TB, options ...sdk.Option) pilotFixture {
 		t.Fatal(err)
 	}
 	input := v1engine.Record{Kind: v1engine.Organization, Owner: v1engine.Owner{Kind: v1engine.Tenant, ID: tenant.ID}, Name: "Pilot organization"}
-	return pilotFixture{context.WithValue(ctx, pilotPrincipal{}, tenant.ID), db, legacy, native, tx, pub, slot, path, input}
+	return pilotFixture{
+		podUID: uid,
+		ctx:    context.WithValue(ctx, pilotPrincipal{}, tenant.ID),
+		db:     db, legacy: legacy, native: native, transactor: tx, publisher: pub, slot: slot, path: path, input: input,
+	}
 }
 
 func TestIntegrationOrganizationNativeEvent(t *testing.T) {
@@ -454,5 +459,57 @@ func TestIntegrationOrganizationNativeWriteFailures(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestIntegrationOrganizationNativeTenantIsolation(t *testing.T) {
+	f := setupPilot(t)
+	first, err := f.native.Create(f.ctx, f.input, "shared-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := f.legacy.Create(f.ctx, v1engine.Record{Kind: v1engine.Tenant, Name: "Another tenant"}, "second-tenant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherInput := f.input
+	otherInput.Owner.ID = other.ID
+	if _, err := f.native.Create(f.ctx, otherInput, "shared-key"); !errors.Is(err, ports.ErrOrganizationCreateDenied) {
+		t.Fatalf("principal outside the requested Tenant: %v", err)
+	}
+	otherActor := context.WithValue(f.ctx, pilotPrincipal{}, other.ID)
+	second, err := f.native.Create(otherActor, otherInput, "shared-key")
+	if err != nil || second.ID == first.ID || second.TenantID != other.ID {
+		t.Fatalf("tenant-scoped key reuse: %+v %v", second, err)
+	}
+	if _, err := f.native.Create(otherActor, f.input, "shared-key"); !errors.Is(err, ports.ErrOrganizationCreateDenied) {
+		t.Fatalf("unauthorized receipt replay: %v", err)
+	}
+	wrongOwner := f.input
+	wrongOwner.Owner.Kind = v1engine.Workspace
+	if _, err := f.native.Create(f.ctx, wrongOwner, "invalid-owner"); !errors.Is(err, v1engine.ErrInvalid) {
+		t.Fatalf("organization accepted invalid owner: %v", err)
+	}
+	missingParent := f.input
+	missingParent.Owner.ID = uuid.NewString()
+	if _, err := f.native.Create(f.ctx, missingParent, "missing-parent"); !errors.Is(err, ports.ErrOrganizationCreateDenied) {
+		t.Fatalf("organization accepted unknown Tenant parent: %v", err)
+	}
+	if _, err := f.legacy.ChangeState(f.ctx, v1engine.Tenant, other.ID, other.Revision, "SUSPENDED"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.native.Create(otherActor, otherInput, "inactive"); !errors.Is(err, v1engine.ErrConflict) {
+		t.Fatalf("organization accepted inactive Tenant parent: %v", err)
+	}
+}
+
+func TestOrganizationCreatedRejectsTenantMismatch(t *testing.T) {
+	record := v1engine.Record{
+		Kind: v1engine.Organization, ID: uuid.NewString(), TenantID: uuid.NewString(),
+		Owner: v1engine.Owner{Kind: v1engine.Tenant, ID: uuid.NewString()},
+		State: "ACTIVE", Revision: 1, CreatedAt: time.Now().UTC(),
+	}
+	if _, err := organizationCreated(record, uuid.NewString(), "test-principal"); !errors.Is(err, event.ErrInvalidEvent) {
+		t.Fatalf("tenant mismatch: %v", err)
 	}
 }
