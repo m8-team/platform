@@ -19,7 +19,6 @@ import (
 	grpcadapter "github.com/m8-team/platform/internal/resourcemanager/adapter/grpc"
 	"github.com/m8-team/platform/internal/resourcemanager/adapter/orgaccess"
 	"go.uber.org/fx"
-	"google.golang.org/protobuf/encoding/protojson"
 )
 
 type HealthHTTPConfig struct {
@@ -72,12 +71,8 @@ func newResourceManagerHTTPHandler(
 
 	gateway := runtime.NewServeMux(
 		runtime.WithMarshalerOption(runtime.MIMEWildcard, &runtime.JSONPb{
-			MarshalOptions: protojson.MarshalOptions{
-				UseProtoNames: false,
-			},
-			UnmarshalOptions: protojson.UnmarshalOptions{
-				DiscardUnknown: false,
-			},
+			UseProtoNames:  false,
+			DiscardUnknown: false,
 		}),
 	)
 	if err := resourcemanagerpb.RegisterResourceManagerServiceHandlerServer(
